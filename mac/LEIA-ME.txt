@@ -1,0 +1,9 @@
+Netscope para macOS 13+ (Intel e Apple Silicon)
+
+1. Arraste o app para Aplicativos.
+2. O app nao e notarizado: se for bloqueado, va em Ajustes do Sistema >
+   Privacidade e Seguranca > Abrir Mesmo Assim (se voce confiar na origem).
+3. No macOS 15 ou mais novo, permita o acesso a Rede Local para listar aparelhos.
+4. Fechar a janela nao encerra: use o menu das setas na barra de menus > Sair.
+
+Dados salvos em ~/Library/Application Support/Netscope
