@@ -76,7 +76,7 @@ class Programas
         return lista;
     }
 
-    static string NomeDo(int pid)
+    public static string NomeDo(int pid)
     {
         if (pid == 4) return "Sistema";
         try { using (Process p = Process.GetProcessById(pid)) return p.ProcessName; }

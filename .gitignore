@@ -1,0 +1,5 @@
+*.exe
+*.zip
+mac/universal/
+mac/montagem/
+mac/log-*.txt

@@ -1,0 +1,5 @@
+oui.txt: prefixos MAC (OUI) e nomes de fabricantes.
+Origem: arquivo nmap-mac-prefixes do projeto Nmap (https://nmap.org), que compila os registros publicos de OUI do IEEE Registration Authority.
+O Nmap e distribuido sob a Nmap Public Source License; os registros do IEEE sao dados publicos do IEEE.
+O arquivo foi compactado (linhas "AABBCC Nome"). Se for redistribuir o Netscope, confirme que esses termos servem ao seu caso;
+alternativamente, baixe a lista oficial em https://standards-oui.ieee.org/oui/oui.csv e gere o arquivo no mesmo formato.

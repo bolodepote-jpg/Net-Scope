@@ -3,45 +3,62 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
-using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 class Principal : Form
 {
     public int Pagina;
     public double Down, Up; // bytes por segundo
-    public bool EmBytes, Procurando;
+    public bool EmBytes, Procurando, LendoRoteador, MedindoDns, TestandoPorta, EscaneandoWifi, WifiTentou, Otimizando, Identificar;
     public readonly bool Admin = Programas.EhAdmin();
     public readonly List<double> GraficoDown = new List<double>(), GraficoUp = new List<double>();
     public readonly Historico Historico = new Historico();
     public readonly Qualidade Qualidade = new Qualidade();
     public readonly TesteVelocidade Teste = new TesteVelocidade();
+    public readonly MonitorSites Monitor = new MonitorSites();
+    public readonly Rota Rota = new Rota();
+    public readonly Origens Origens = new Origens();
     public Conexao Conexao = new Conexao();
     public Provedor Provedor = new Provedor();
+    public Roteador Roteador = new Roteador();
     public List<Programa> ListaProgramas = new List<Programa>();
+    public List<Ligacao> ListaLigacoes = new List<Ligacao>();
     public List<Aparelho> ListaAparelhos = new List<Aparelho>();
-    public readonly List<string> Testes = new List<string>();
     public List<ResultadoDns> ResultadosDns = new List<ResultadoDns>();
-    public bool MedindoDns, OverlayVisivel;
-    readonly Form overlay = new Form();
+    public readonly List<ResultadoPorta> ResultadosPorta = new List<ResultadoPorta>();
+    public WifiInfo WifiAtual;
+    public List<RedeVizinha> Vizinhas = new List<RedeVizinha>();
+    public List<InfoAdaptador> Adaptadores = new List<InfoAdaptador>();
+    public List<string> LinhasOtimizar = new List<string>();
+    public readonly List<string> Testes = new List<string>();
+    public string IdRede = "";
+    public bool OverlayVisivel { get { return overlay != null && overlay.Visible; } }
 
     readonly Programas programas = new Programas();
     readonly System.Windows.Forms.Timer relogio = new System.Windows.Forms.Timer();
     readonly Stopwatch medidor = new Stopwatch();
     readonly NotifyIcon bandeja = new NotifyIcon();
+    readonly OverlayRede overlay = new OverlayRede();
     readonly Tela tela;
-    string idAntes = "", assinatura = null;
+    ContextMenuStrip menu;
+    string idAntes = "", assinatura = null, textoIcone = "";
     long recebidoAntes, enviadoAntes;
     int ciclo;
-    bool lendoProgramas, consultando;
+    bool lendoProgramas, lendoLigacoes, consultando, iniciaComSistema, iniciarOculto;
+    IntPtr iconeAtual = IntPtr.Zero;
     Mutex trava;
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        Idioma.Recarregar();
         using (Mutex unico = new Mutex(false, "Netscope_unico"))
         {
             // Espera um pouco: a cópia anterior pode estar fechando para reabrir como administrador.
@@ -56,14 +73,15 @@ class Principal : Form
             ServicePointManager.Expect100Continue = false;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Principal janela = new Principal();
+            Principal janela = new Principal(Array.IndexOf(args, "--minimizado") >= 0);
             janela.trava = unico;
             Application.Run(janela);
         }
     }
 
-    Principal()
+    Principal(bool oculto)
     {
+        iniciarOculto = oculto;
         Text = "Netscope";
         BackColor = Tela.Fundo;
         FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
@@ -77,60 +95,55 @@ class Principal : Form
         tela.Dock = DockStyle.Fill;
         Controls.Add(tela);
 
-        string[] opcoes = Arquivos.Ler("opcoes.txt");
-        EmBytes = opcoes.Length > 0 && opcoes[0] == "bytes";
+        EmBytes = Config.Obter("unidade", "bits") == "bytes";
+        Identificar = Config.Bool("identificar_origem", false);
+        iniciaComSistema = LerInicio();
         foreach (string linha in Arquivos.Ler("testes.csv"))
             if (linha.Split(';').Length == 4) Testes.Add(linha);
 
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         bandeja.Icon = Icon; bandeja.Text = "Netscope";
-        ContextMenuStrip menu = new ContextMenuStrip();
-        ToolStripMenuItem abrirItem = new ToolStripMenuItem(Idioma.T("Abrir o Netscope"), null, delegate { Restaurar(); });
-        ToolStripMenuItem idiomaItem = new ToolStripMenuItem();
-        ToolStripMenuItem avisosItem = new ToolStripMenuItem(Idioma.T("Ativar/desativar avisos de novos dispositivos"), null, delegate
-        {
-            string[] a = Arquivos.Ler("opcoes.txt"); List<string> itens = new List<string>(a);
-            while (itens.Count < 3) itens.Add("");
-            itens[1] = itens[1] == "notificar" ? "silenciar" : "notificar"; Arquivos.Gravar("opcoes.txt", itens);
-            MessageBox.Show(this, Idioma.T(itens[1] == "notificar" ? "Avisos ativados." : "Avisos desativados."), "Netscope");
-        });
-        ToolStripMenuItem sairItem = new ToolStripMenuItem(Idioma.T("Sair"), null, delegate { Close(); });
-        idiomaItem.Text = "Idioma / Language: " + (Idioma.Ingles ? "English" : "Português (Brasil)");
-        idiomaItem.Click += delegate
-        {
-            Idioma.Alternar();
-            abrirItem.Text = Idioma.T("Abrir o Netscope");
-            avisosItem.Text = Idioma.T("Ativar/desativar avisos de novos dispositivos");
-            sairItem.Text = Idioma.T("Sair");
-            idiomaItem.Text = "Idioma / Language: " + (Idioma.Ingles ? "English" : "Português (Brasil)");
-            MessageBox.Show(this, Idioma.T("Idioma salvo. Reabra a página para atualizar os rótulos."), "Netscope");
-            tela.Invalidate();
-        };
-        menu.Items.AddRange(new ToolStripItem[] { abrirItem, idiomaItem, avisosItem, sairItem });
-        bandeja.ContextMenuStrip = menu;
+        ConstruirMenu();
         bandeja.DoubleClick += delegate { Restaurar(); };
+        bandeja.BalloonTipClicked += delegate { Restaurar(); };
         bandeja.Visible = true;
 
+        Qualidade.Avisar = delegate(string titulo, string mensagem) { if (Config.Bool("aviso_queda", true)) Balao(titulo, mensagem); };
+        Monitor.Avisar = Qualidade.Avisar;
+
+        if (!IsHandleCreated) CreateHandle(); // NaTela descarta chamadas sem handle: os primeiros resultados das threads se perderiam
         relogio.Interval = 1000;
         relogio.Tick += delegate { Atualizar(); };
-        overlay.Text = "NetScope";
-        overlay.FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        overlay.TopMost = true; overlay.ShowInTaskbar = false;
-        overlay.BackColor = Tela.Fundo; overlay.Size = new Size(250, 74);
-        Label indicador = new Label(); indicador.Dock = DockStyle.Fill;
-        indicador.ForeColor = Color.White; indicador.BackColor = Tela.Fundo;
-        indicador.Font = new Font("Segoe UI", 11, FontStyle.Bold);
-        indicador.TextAlign = ContentAlignment.MiddleCenter;
-        overlay.Controls.Add(indicador);
-        overlay.FormClosing += delegate(object sender, FormClosingEventArgs e) { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; overlay.Hide(); OverlayVisivel = false; } };
-        relogio.Tick += delegate { indicador.Text = "↓ " + Formato.Velocidade(Down, EmBytes) + "   ↑ " + Formato.Velocidade(Up, EmBytes) + Environment.NewLine + Formato.Ms(Qualidade.Internet.Atual); };
+        relogio.Start();
+        Atualizar();
+        if (Config.Bool("overlay", false)) overlay.Show();
     }
 
-    protected override void OnShown(EventArgs e)
+    // Com --minimizado o programa abre só na bandeja.
+    protected override void SetVisibleCore(bool value)
     {
-        base.OnShown(e);
-        Atualizar();
-        relogio.Start();
+        if (iniciarOculto)
+        {
+            iniciarOculto = false;
+            value = false;
+            if (!IsHandleCreated) CreateHandle();
+        }
+        base.SetVisibleCore(value);
+    }
+
+    void ConstruirMenu()
+    {
+        ContextMenuStrip novo = new ContextMenuStrip();
+        novo.Items.Add(Idioma.T("Abrir o Netscope"), null, delegate { Restaurar(); });
+        ToolStripMenuItem itemOverlay = new ToolStripMenuItem(Idioma.T("Mostrar overlay"), null, delegate { AlternarOverlay(); });
+        itemOverlay.Checked = OverlayVisivel;
+        novo.Items.Add(itemOverlay);
+        novo.Items.Add("Idioma / Language: " + (Idioma.Ingles ? "English" : "Português (Brasil)"), null, delegate { TrocarIdioma(); });
+        novo.Items.Add(Idioma.T("Sair"), null, delegate { Close(); });
+        ContextMenuStrip antigo = menu;
+        menu = novo;
+        bandeja.ContextMenuStrip = novo;
+        if (antigo != null) antigo.Dispose();
     }
 
     // Executa na thread da interface o resultado de um trabalho em segundo plano.
@@ -141,33 +154,93 @@ class Principal : Form
         catch (InvalidOperationException) { }
     }
 
+    void Balao(string titulo, string mensagem)
+    {
+        try { bandeja.ShowBalloonTip(8000, titulo, mensagem == "" ? " " : mensagem, ToolTipIcon.Warning); }
+        catch (InvalidOperationException) { }
+    }
+
+    // ---------- ciclo de 1 segundo ----------
     void Atualizar()
     {
-        if (ciclo % 5 == 0) AtualizarConexao();
+        if (ciclo % 5 == 0)
+        {
+            AtualizarConexao();
+            if (Pagina == 10) Adaptadores = InfoAdaptador.Listar();
+        }
         LerTrafego();
         if (ciclo % 2 == 0)
         {
             Qualidade.Medir(Conexao.Roteador, NaTela);
             if (Pagina == 1) LerProgramas();
+            if (Pagina == 2) LerLigacoes();
         }
+        if (Pagina == 2 && Identificar && Visible && WindowState != FormWindowState.Minimized)
+            Origens.Consultar(ListaLigacoes, NaTela);
+        Monitor.Passo(NaTela);
         ciclo++;
         if (ciclo % 60 == 0) Historico.Salvar();
-        string dica = "↓ " + Formato.Velocidade(Down, EmBytes) + "  ↑ " + Formato.Velocidade(Up, EmBytes);
+
+        string velocidade = "↓ " + Formato.Velocidade(Down, EmBytes) + "  ↑ " + Formato.Velocidade(Up, EmBytes);
+        string ping = "ping " + Formato.Ms(Qualidade.Internet.Atual);
+        string dica = velocidade + "  " + ping;
         bandeja.Text = dica.Length > 63 ? dica.Substring(0, 63) : dica;
+        AtualizarIcone();
+        if (overlay.Visible) overlay.Atualizar(velocidade, ping);
         if (Visible && WindowState != FormWindowState.Minimized) tela.Invalidate();
+    }
+
+    // Ícone da bandeja com o download atual em Mbps.
+    void AtualizarIcone()
+    {
+        double mbps = Down * 8 / 1e6;
+        string t = mbps >= 1000 ? (mbps / 1000).ToString("0") + "G" : (mbps >= 10 ? mbps.ToString("0") : mbps.ToString("0.0", CultureInfo.InvariantCulture));
+        if (t == textoIcone) return;
+        textoIcone = t;
+        Size tamanho = SystemInformation.SmallIconSize;
+        IntPtr novoHandle = IntPtr.Zero;
+        Icon novo = null;
+        try
+        {
+            using (Bitmap b = new Bitmap(tamanho.Width, tamanho.Height))
+            {
+                using (Graphics g = Graphics.FromImage(b))
+                using (Font f = new Font("Segoe UI", tamanho.Height * 0.55f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (StringFormat sf = new StringFormat())
+                {
+                    g.Clear(Color.FromArgb(18, 20, 28));
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    sf.Alignment = StringAlignment.Center; sf.LineAlignment = StringAlignment.Center;
+                    using (Brush verde = new SolidBrush(Color.FromArgb(90, 230, 140)))
+                        g.DrawString(t, f, verde, new RectangleF(0, 0, tamanho.Width, tamanho.Height), sf);
+                }
+                novoHandle = b.GetHicon();
+            }
+            novo = Icon.FromHandle(novoHandle);
+            Icon antigo = bandeja.Icon;
+            bandeja.Icon = novo;
+            if (antigo != null && antigo != Icon) antigo.Dispose();
+            if (iconeAtual != IntPtr.Zero) Nativo.DestroyIcon(iconeAtual);
+            iconeAtual = novoHandle;
+        }
+        catch (ArgumentException) { if (novoHandle != IntPtr.Zero && novoHandle != iconeAtual) Nativo.DestroyIcon(novoHandle); }
+        catch (System.Runtime.InteropServices.ExternalException) { if (novoHandle != IntPtr.Zero && novoHandle != iconeAtual) Nativo.DestroyIcon(novoHandle); }
     }
 
     void AtualizarConexao()
     {
-        Conexao nova = Conexao.Atual();
+        Conexao nova = Conexao.Atual(Config.Obter("adaptador", "auto"));
         nova.Wifi = Conexao.Id == nova.Id ? Conexao.Wifi : "";
         Conexao = nova;
         string agora = nova.Id + "|" + nova.IpLocal + "|" + nova.Roteador;
         if (agora == assinatura) return;
         assinatura = agora;
-        // A rede mudou: a lista de aparelhos antiga não vale mais.
+        // A rede mudou: o que dependia da rede antiga não vale mais.
         ListaAparelhos = new List<Aparelho>();
+        IdRede = "";
+        Roteador = new Roteador();
         ConsultarProvedor();
+        if (Pagina == 5) ConsultarRoteador();
         if (nova.Tipo == "Wi-Fi")
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -185,24 +258,17 @@ class Principal : Form
         {
             try
             {
-                IPv4InterfaceStatistics s4 = Conexao.Placa.GetIPv4Statistics();
-                recebido = s4.BytesReceived;
-                enviado = s4.BytesSent;
-                // .NET Framework 4.0 reference assemblies do not expose
-                // GetIPv6Statistics. Use it by reflection when the installed
-                // runtime provides it, while keeping the app buildable on 4.0.
+                // Contadores de 64 bits (IPv4 + IPv6); se não houver, usa os de IPv4.
                 try
                 {
-                    System.Reflection.MethodInfo obterIPv6 = Conexao.Placa.GetType().GetMethod("GetIPv6Statistics", Type.EmptyTypes);
-                    if (obterIPv6 != null)
-                    {
-                        object estatisticas = obterIPv6.Invoke(Conexao.Placa, null);
-                        Type tipo = estatisticas.GetType();
-                        recebido += Convert.ToInt64(tipo.GetProperty("BytesReceived").GetValue(estatisticas, null));
-                        enviado += Convert.ToInt64(tipo.GetProperty("BytesSent").GetValue(estatisticas, null));
-                    }
+                    IPInterfaceStatistics s = Conexao.Placa.GetIPStatistics();
+                    recebido = s.BytesReceived; enviado = s.BytesSent;
                 }
-                catch (Exception) { }
+                catch (NotSupportedException)
+                {
+                    IPv4InterfaceStatistics s4 = Conexao.Placa.GetIPv4Statistics();
+                    recebido = s4.BytesReceived; enviado = s4.BytesSent;
+                }
                 ok = true;
             }
             catch (NetworkInformationException) { }
@@ -219,6 +285,19 @@ class Principal : Form
         medidor.Reset(); medidor.Start();
         GraficoDown.Add(Down); GraficoUp.Add(Up);
         if (GraficoDown.Count > 90) { GraficoDown.RemoveAt(0); GraficoUp.RemoveAt(0); }
+    }
+
+    // ---------- páginas ----------
+    public void Abrir(int pagina)
+    {
+        Pagina = pagina;
+        tela.ZerarRolagem();
+        if (pagina == 1) LerProgramas();
+        if (pagina == 2) LerLigacoes();
+        if (pagina == 3 || pagina == 4) { if (ListaAparelhos.Count == 0 && !Procurando) ProcurarAparelhos(); }
+        if (pagina == 5 && Roteador.Endereco == "") ConsultarRoteador();
+        if (pagina == 9 && !WifiTentou) EscanearWifi();
+        if (pagina == 10) Adaptadores = InfoAdaptador.Listar();
     }
 
     public void ConsultarProvedor()
@@ -240,99 +319,6 @@ class Principal : Form
         });
     }
 
-    public void Abrir(int pagina)
-    {
-        Pagina = pagina;
-        if (pagina == 1) LerProgramas();
-        if (pagina == 2 && ListaAparelhos.Count == 0) ProcurarAparelhos();
-    }
-
-    public void AlternarOverlay()
-    {
-        if (overlay.Visible) { overlay.Hide(); OverlayVisivel = false; }
-        else { overlay.Location = new Point(Screen.PrimaryScreen.WorkingArea.Right - overlay.Width - 20, Screen.PrimaryScreen.WorkingArea.Top + 80); overlay.Show(); OverlayVisivel = true; }
-    }
-
-    public void MedirDns()
-    {
-        if (MedindoDns) return;
-        MedindoDns = true; tela.Invalidate();
-        ThreadPool.QueueUserWorkItem(delegate
-        {
-            List<ResultadoDns> resultados = AnalisadorDns.Medir("example.com");
-            NaTela(delegate { ResultadosDns = resultados; MedindoDns = false; tela.Invalidate(); });
-        });
-    }
-
-    public void ExportarHistorico()
-    {
-        using (SaveFileDialog d = new SaveFileDialog())
-        {
-            d.Filter = Idioma.T("CSV (*.csv)|*.csv|Relatório HTML (*.html)|*.html"); d.FileName = "netscope-report.csv";
-            if (d.ShowDialog(this) != DialogResult.OK) return;
-            List<string> linhas = new List<string> { Idioma.T("Período;Bytes baixados;Bytes enviados;Bytes totais") };
-            SortedDictionary<string, long[]> meses = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
-            foreach (KeyValuePair<string, long[]> item in Historico.Dias)
-            {
-                linhas.Add(item.Key + ";" + item.Value[0] + ";" + item.Value[1] + ";" + (item.Value[0] + item.Value[1]));
-                string mes = item.Key.Substring(0, 7); long[] soma;
-                if (!meses.TryGetValue(mes, out soma)) { soma = new long[2]; meses[mes] = soma; }
-                soma[0] += item.Value[0]; soma[1] += item.Value[1];
-            }
-            foreach (KeyValuePair<string, long[]> m in meses) linhas.Add(m.Key + Idioma.T(" (mês)") + ";" + m.Value[0] + ";" + m.Value[1] + ";" + (m.Value[0] + m.Value[1]));
-            if (d.FileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
-            {
-                string[] cabecalhos = { Idioma.T("Período"), Idioma.T("Bytes baixados"), Idioma.T("Bytes enviados"), Idioma.T("Bytes totais") };
-                System.Text.StringBuilder html = new System.Text.StringBuilder("<!doctype html><meta charset=\"utf-8\"><title>" + Idioma.T("Relatório de tráfego do Netscope") + "</title><h1>" + Idioma.T("Relatório de tráfego do Netscope") + "</h1><p>" + Idioma.T("Histórico local. A contagem ocorre apenas enquanto o Netscope está aberto.") + "</p><table><thead><tr>");
-                foreach (string titulo in cabecalhos) html.Append("<th>").Append(titulo).Append("</th>");
-                html.Append("</tr></thead><tbody>");
-                foreach (string linha in linhas.Skip(1)) { string[] c = linha.Split(';'); html.Append("<tr>"); foreach (string campo in c) html.Append("<td>").Append(System.Security.SecurityElement.Escape(campo)).Append("</td>"); html.Append("</tr>"); }
-                html.Append("</tbody></table>");
-                System.IO.File.WriteAllText(d.FileName, html.ToString(), new System.Text.UTF8Encoding(true));
-            }
-            else System.IO.File.WriteAllLines(d.FileName, linhas, new System.Text.UTF8Encoding(true));
-        }
-    }
-
-    public void ExportarDiagnostico()
-    {
-        Conexao c = Conexao;
-        ThreadPool.QueueUserWorkItem(delegate
-        {
-            string gateway = Idioma.T("Indisponível"), externo = Idioma.T("Indisponível"), https = Idioma.T("Indisponível");
-            try { if (c.Roteador != "") { PingReply r = new Ping().Send(c.Roteador, 1000); gateway = r.Status == IPStatus.Success ? Idioma.T("Acessível") + " (" + r.RoundtripTime + " ms)" : Idioma.T("Sem resposta ICMP"); } }
-            catch { gateway = Idioma.T("Sem resposta ICMP / tempo esgotado"); }
-            try { PingReply r = new Ping().Send("1.1.1.1", 1200); externo = r.Status == IPStatus.Success ? Idioma.T("Acessível") + " (" + r.RoundtripTime + " ms)" : Idioma.T("Sem resposta ICMP"); }
-            catch { externo = Idioma.T("Sem resposta ICMP / tempo esgotado"); }
-            try { HttpWebRequest q = (HttpWebRequest)WebRequest.Create("https://example.com/"); q.Timeout = 3000; q.ReadWriteTimeout = 3000; using (HttpWebResponse resp = (HttpWebResponse)q.GetResponse()) https = Idioma.T("HTTPS acessível") + " (" + (int)resp.StatusCode + ")"; }
-            catch { https = Idioma.T("HTTPS falhou / tempo esgotado"); }
-            string report = Idioma.T("Diagnóstico de rede do Netscope") + "\r\n" + Idioma.T("Gerado (horário local): ") + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") +
-                "\r\n" + Idioma.T("Interface: ") + c.Nome + "\r\n" + Idioma.T("Estado do link: ") + (c.Placa == null ? Idioma.T("Indisponível") : Idioma.T(c.Placa.OperationalStatus == OperationalStatus.Up ? "Ativo" : "Desconectado")) +
-                "\r\n" + Idioma.T("Endereço local: ") + c.IpLocal + "\r\n" + Idioma.T("Gateway: ") + (c.Roteador == "" ? Idioma.T("Indisponível") : c.Roteador) +
-                "\r\n" + Idioma.T("DNS configurado: ") + c.Dns + "\r\n" + Idioma.T("ICMP do gateway: ") + gateway + "\r\n" + Idioma.T("ICMP externo (1.1.1.1): ") + externo +
-                "\r\n" + Idioma.T("HTTPS (example.com): ") + https + "\r\n\r\n" + Idioma.T("Falha de ICMP isolada não significa que a internet está indisponível. O IP público e nomes dos dispositivos foram omitidos.");
-            NaTela(delegate
-            {
-                using (SaveFileDialog d = new SaveFileDialog())
-                {
-                    d.Filter = Idioma.T("Relatório de texto (*.txt)|*.txt|Relatório HTML (*.html)|*.html"); d.FileName = "netscope-diagnostics.txt";
-                    if (d.ShowDialog(this) != DialogResult.OK) return;
-                    string body = report;
-                    if (d.FileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
-                        body = "<!doctype html><meta charset=\"utf-8\"><title>" + Idioma.T("Diagnóstico de rede do Netscope") + "</title><pre>" + System.Security.SecurityElement.Escape(report) + "</pre>";
-                    System.IO.File.WriteAllText(d.FileName, body, new System.Text.UTF8Encoding(true));
-                }
-            });
-        });
-    }
-
-    public void LimparHistoricoDispositivos()
-    {
-        if (MessageBox.Show(this, Idioma.T("Apagar o histórico local de dispositivos vistos?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        Arquivos.Gravar("dispositivos.csv", new string[0]);
-        ListaAparelhos.Clear(); tela.Invalidate();
-    }
-
     void LerProgramas()
     {
         if (lendoProgramas) return;
@@ -344,6 +330,24 @@ class Principal : Form
         });
     }
 
+    void LerLigacoes()
+    {
+        if (lendoLigacoes) return;
+        lendoLigacoes = true;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            List<Ligacao> l = Conexoes.Ler();
+            NaTela(delegate { ListaLigacoes = l; lendoLigacoes = false; tela.Invalidate(); });
+        });
+    }
+
+    public void TrocarIdentificar()
+    {
+        Identificar = !Identificar;
+        Config.Definir("identificar_origem", Identificar);
+    }
+
+    // ---------- dispositivos ----------
     public void ProcurarAparelhos()
     {
         if (Procurando) return;
@@ -351,54 +355,252 @@ class Principal : Form
         Conexao c = Conexao;
         ThreadPool.QueueUserWorkItem(delegate
         {
-            List<Aparelho> l = Dispositivos.Procurar(c);
+            Varredura v = Dispositivos.Procurar(c);
+            if (v.IdRede != "") Inventario.Mesclar(v);
             NaTela(delegate
             {
                 Procurando = false;
                 if (c.Id == Conexao.Id && c.IpLocal == Conexao.IpLocal)
                 {
-                    Dictionary<string, string[]> anterior = HistoricoDispositivo.Ler();
-                    Dictionary<string, string[]> registros = new Dictionary<string, string[]>(anterior, StringComparer.OrdinalIgnoreCase); bool novo = false;
-                    foreach (Aparelho a in l)
+                    IdRede = v.IdRede;
+                    v.Lista.Sort(delegate(Aparelho x, Aparelho y)
                     {
-                        string chave = a.Mac == "--" ? a.Ip : a.Mac; string[] antigo;
-                        string primeira = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-                        if (anterior.TryGetValue(chave, out antigo)) primeira = antigo[1];
-                        else if (a.Nota != "Este computador") { novo = true; a.Nota = (a.Nota.Length == 0 ? "" : a.Nota + " • ") + "Novo"; }
-                        registros[chave] = new string[] { chave, primeira, DateTime.Now.ToString("yyyy-MM-dd HH:mm"), a.Ip, a.Nome.Replace(";", " ").Replace("\r", " ").Replace("\n", " ") };
-                        a.PrimeiraObservacao = primeira;
-                        a.UltimaObservacao = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-                    }
-                    string[] opcoes = Arquivos.Ler("opcoes.txt");
-                    if (novo && opcoes.Length > 1 && opcoes[1] == "notificar")
-                        bandeja.ShowBalloonTip(5000, Idioma.T("Novo dispositivo na rede"), Idioma.T("Um dispositivo novo foi encontrado na última busca."), ToolTipIcon.Info);
-                    else if (novo && (opcoes.Length <= 1 || opcoes[1] == ""))
-                    {
-                        bool ativar = MessageBox.Show(this, Idioma.T("Foram encontrados dispositivos novos. Deseja receber avisos depois de cada busca?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
-                        List<string> preferencias = new List<string>(opcoes);
-                        while (preferencias.Count < 2) preferencias.Add("");
-                        preferencias[0] = EmBytes ? "bytes" : "bits"; preferencias[1] = ativar ? "notificar" : "silenciar";
-                        Arquivos.Gravar("opcoes.txt", preferencias);
-                        if (ativar) bandeja.ShowBalloonTip(5000, Idioma.T("Novo dispositivo na rede"), Idioma.T("Um dispositivo novo foi encontrado na última busca."), ToolTipIcon.Info);
-                    }
-                    List<string> linhas = new List<string>();
-                    foreach (string[] registro in registros.Values) linhas.Add(String.Join(";", registro));
-                    Arquivos.Gravar("dispositivos.csv", linhas);
-                    foreach (KeyValuePair<string, string[]> registro in anterior)
-                    {
-                        if (l.Exists(delegate(Aparelho atual) { return String.Equals(atual.Mac == "--" ? atual.Ip : atual.Mac, registro.Key, StringComparison.OrdinalIgnoreCase); })) continue;
-                        string[] v = registro.Value; Aparelho offline = new Aparelho();
-                        offline.Mac = v[0]; offline.PrimeiraObservacao = v[1]; offline.UltimaObservacao = v[2];
-                        offline.Ip = v.Length > 3 ? v[3] : "--"; offline.Nome = v.Length > 4 ? v[4] : "";
-                        offline.Nota = "Visto anteriormente (offline)"; l.Add(offline);
-                    }
-                    ListaAparelhos = l;
+                        int r = y.Online.CompareTo(x.Online);
+                        return r != 0 ? r : x.Ordem.CompareTo(y.Ordem);
+                    });
+                    ListaAparelhos = v.Lista;
+                    if (v.Novos > 0) AvisarNovos(v.Novos);
                 }
                 tela.Invalidate();
             });
         });
     }
 
+    void AvisarNovos(int quantidade)
+    {
+        string titulo = Idioma.T("Novo dispositivo na rede");
+        string msg = quantidade == 1 ? Idioma.T("Um dispositivo novo foi encontrado na última busca.") : quantidade + " " + Idioma.T("dispositivos novos foram encontrados na última busca.");
+        string pref = Config.Obter("aviso_dispositivo", "");
+        if (pref == "sim") Balao(titulo, msg);
+        else if (pref == "")
+        {
+            bool ativar = MessageBox.Show(this, Idioma.T("Foram encontrados dispositivos novos. Deseja receber avisos depois de cada busca?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            Config.Definir("aviso_dispositivo", ativar ? "sim" : "nao");
+            if (ativar) Balao(titulo, msg);
+        }
+    }
+
+    public void RenomearAparelho(Aparelho a)
+    {
+        if (a == null || IdRede == "") return;
+        string r = Dialogo.Pedir(this, "Apelido do aparelho", a.Ip + "  " + (a.Nome != "" ? a.Nome : a.Fabricante) + "\n" + Idioma.T("Deixe vazio para apagar o apelido."), a.Apelido);
+        if (r == null) return;
+        Inventario.DefinirApelido(IdRede, a, r);
+        tela.Invalidate();
+    }
+
+    public void LimparInventario()
+    {
+        if (IdRede == "") return;
+        if (MessageBox.Show(this, Idioma.T("Apagar o histórico local de dispositivos vistos?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        Inventario.Limpar(IdRede);
+        List<Aparelho> manter = new List<Aparelho>();
+        foreach (Aparelho a in ListaAparelhos)
+            if (a.Online) { a.Apelido = ""; a.Novo = false; manter.Add(a); }
+        ListaAparelhos = manter;
+        tela.Invalidate();
+    }
+
+    // ---------- roteador ----------
+    public void ConsultarRoteador()
+    {
+        if (LendoRoteador) return;
+        LendoRoteador = true;
+        Conexao c = Conexao;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Roteador r = Roteador.Consultar(c);
+            NaTela(delegate
+            {
+                LendoRoteador = false;
+                if (c.Roteador == Conexao.Roteador && c.Id == Conexao.Id) Roteador = r;
+                else if (Pagina == 5) ConsultarRoteador();
+                tela.Invalidate();
+            });
+        });
+    }
+
+    public void AbrirPainelRoteador()
+    {
+        IPAddress ip;
+        if (!IPAddress.TryParse(Conexao.Roteador, out ip)) { MessageBox.Show(this, Idioma.T("Nenhum roteador encontrado nesta conexão."), "Netscope"); return; }
+        string url = Roteador.Endereco == Conexao.Roteador && Roteador.Painel != "" ? Roteador.Painel : "http://" + ip + "/";
+        Abrir(url);
+    }
+
+    // Abre um endereço no navegador. Como administrador, passa pelo Explorer para não herdar a elevação.
+    void Abrir(string alvo)
+    {
+        try
+        {
+            if (Admin) Process.Start("explorer.exe", alvo);
+            else Process.Start(alvo);
+        }
+        catch (Win32Exception) { MessageBox.Show(this, Idioma.T("Não foi possível abrir: ") + alvo, "Netscope"); }
+    }
+
+    public void RemoverPorta(Porta p)
+    {
+        Roteador r = Roteador;
+        if (LendoRoteador || r.Endereco != Conexao.Roteador) return;
+        string pergunta = Idioma.T("Remover a porta ") + p.Externa + " " + p.Protocolo + " (" + p.Descricao + ") → " + p.Destino + "?\n\n" +
+            Idioma.T("O programa ou aparelho que usa essa porta pode parar de receber conexões, ou criá-la de novo.");
+        if (MessageBox.Show(this, pergunta, "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (LendoRoteador || r != Roteador) return;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            bool ok = r.Remover(p);
+            NaTela(delegate
+            {
+                if (!ok) MessageBox.Show(this, Idioma.T("O roteador recusou a remoção. Use o painel dele."), "Netscope");
+                ConsultarRoteador();
+            });
+        });
+    }
+
+    // ---------- DNS, ferramentas ----------
+    public void MedirDns()
+    {
+        if (MedindoDns) return;
+        MedindoDns = true; tela.Invalidate();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            List<ResultadoDns> r = AnalisadorDns.Medir("example.com");
+            NaTela(delegate { ResultadosDns = r; MedindoDns = false; tela.Invalidate(); });
+        });
+    }
+
+    public void NovoTraceroute()
+    {
+        if (Rota.Rodando) { MessageBox.Show(this, Idioma.T("Já existe um traceroute em andamento. Cancele-o primeiro."), "Netscope"); return; }
+        string d = Dialogo.Pedir(this, "Traceroute", "Destino (nome ou IP):", string.IsNullOrEmpty(Rota.Destino) ? "1.1.1.1" : Rota.Destino);
+        if (d == null) return;
+        d = d.Trim();
+        if (!Entrada.HostValido(d)) { MessageBox.Show(this, Idioma.T("Destino inválido."), "Netscope"); return; }
+        Rota.Iniciar(d, delegate { NaTela(delegate { tela.Invalidate(); }); });
+    }
+
+    public void NovoTestePorta()
+    {
+        if (TestandoPorta) return;
+        string t = Dialogo.Pedir(this, "Teste de porta", "Endereço e porta (exemplo: example.com:443):", "");
+        if (t == null) return;
+        string host; int porta;
+        if (!Entrada.HostEPorta(t, out host, out porta)) { MessageBox.Show(this, Idioma.T("Use o formato endereço:porta, com porta de 1 a 65535."), "Netscope"); return; }
+        TestandoPorta = true; tela.Invalidate();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            ResultadoPorta r = TestePorta.Testar(host, porta);
+            NaTela(delegate
+            {
+                TestandoPorta = false;
+                ResultadosPorta.Add(r);
+                if (ResultadosPorta.Count > 20) ResultadosPorta.RemoveAt(0);
+                tela.Invalidate();
+            });
+        });
+    }
+
+    public void AdicionarSite()
+    {
+        string t = Dialogo.Pedir(this, "Monitor de sites", "Endereço (https://exemplo.com ou exemplo.com):", "");
+        if (t == null) return;
+        if (!Monitor.Adicionar(t)) MessageBox.Show(this, Idioma.T("Endereço inválido, repetido ou limite de 20 atingido."), "Netscope");
+        tela.Invalidate();
+    }
+
+    public void RemoverSite(int n)
+    {
+        if (n < 0 || n >= Monitor.Sites.Count) return;
+        if (MessageBox.Show(this, Idioma.T("Remover do monitor: ") + Monitor.Sites[n].Alvo + "?", "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        Monitor.Remover(n);
+        tela.Invalidate();
+    }
+
+    public void EscanearWifi()
+    {
+        if (EscaneandoWifi) return;
+        EscaneandoWifi = true;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            WifiInfo w = WifiLeitor.Interface();
+            List<RedeVizinha> redes = WifiLeitor.Redes();
+            NaTela(delegate { WifiAtual = w; Vizinhas = redes; EscaneandoWifi = false; WifiTentou = true; tela.Invalidate(); });
+        });
+    }
+
+    // ---------- adaptador e otimização ----------
+    public void EscolherAdaptador(string id)
+    {
+        Config.Definir("adaptador", id);
+        idAntes = "";
+        AtualizarConexao();
+        Adaptadores = InfoAdaptador.Listar();
+        tela.Invalidate();
+    }
+
+    // Comandos que mudam a rede exigem administrador. Retorna false se não puder continuar.
+    bool ExigirAdmin()
+    {
+        if (Admin) return true;
+        if (MessageBox.Show(this, Idioma.T("Esta ação exige administrador. Reabrir o Netscope como administrador agora?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) ReabrirAdmin();
+        return false;
+    }
+
+    void RodarOtimizacao(Func<List<string>> trabalho)
+    {
+        if (Otimizando) return;
+        Otimizando = true;
+        LinhasOtimizar = new List<string>(new string[] { Idioma.T("Trabalhando...") });
+        tela.Invalidate();
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            List<string> r = trabalho();
+            NaTela(delegate { LinhasOtimizar = r; Otimizando = false; tela.Invalidate(); });
+        });
+    }
+
+    public void OtimizarAgora() { RodarOtimizacao(delegate { return Otimizar.Agora(); }); }
+
+    public void RenovarIp()
+    {
+        if (!ExigirAdmin()) return;
+        if (MessageBox.Show(this, Idioma.T("Renovar o IP derruba a conexão por alguns segundos. Continuar?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        RodarOtimizacao(delegate { return new List<string>(new string[] { Otimizar.RenovarIp() }); });
+    }
+
+    public void RepararRede()
+    {
+        if (!ExigirAdmin()) return;
+        if (MessageBox.Show(this, Idioma.T("Reparar a rede reinicia o Winsock e o TCP/IP do Windows. Pode derrubar a conexão e exige reiniciar o computador. Continuar?"), "Netscope", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        RodarOtimizacao(delegate
+        {
+            List<string> r = Otimizar.Reparar();
+            r.Add(Idioma.T("Reinicie o computador para concluir."));
+            return r;
+        });
+    }
+
+    public void AbrirConfiguracoesRede() { Abrir("ms-settings:network"); }
+
+    public void AbrirPastaDados()
+    {
+        try { Directory.CreateDirectory(Arquivos.Pasta); Process.Start("explorer.exe", Arquivos.Pasta); }
+        catch (Win32Exception) { }
+        catch (IOException) { }
+    }
+
+    // ---------- teste de velocidade ----------
     public void IniciarTeste()
     {
         Teste.Iniciar(delegate
@@ -416,13 +618,143 @@ class Principal : Form
         });
     }
 
+    // ---------- exportações ----------
+    public void ExportarHistorico()
+    {
+        using (SaveFileDialog d = new SaveFileDialog())
+        {
+            d.Filter = Idioma.T("CSV (*.csv)|*.csv|Relatório HTML (*.html)|*.html"); d.FileName = "netscope-report.csv";
+            if (d.ShowDialog(this) != DialogResult.OK) return;
+            List<string[]> linhas = new List<string[]>();
+            SortedDictionary<string, long[]> meses = new SortedDictionary<string, long[]>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, long[]> item in Historico.Dias)
+            {
+                linhas.Add(new string[] { item.Key, item.Value[0].ToString(), item.Value[1].ToString(), (item.Value[0] + item.Value[1]).ToString() });
+                string mes = item.Key.Substring(0, 7); long[] soma;
+                if (!meses.TryGetValue(mes, out soma)) { soma = new long[2]; meses[mes] = soma; }
+                soma[0] += item.Value[0]; soma[1] += item.Value[1];
+            }
+            foreach (KeyValuePair<string, long[]> m in meses)
+                linhas.Add(new string[] { m.Key + Idioma.T(" (mês)"), m.Value[0].ToString(), m.Value[1].ToString(), (m.Value[0] + m.Value[1]).ToString() });
+            string[] cab = { Idioma.T("Período"), Idioma.T("Bytes baixados"), Idioma.T("Bytes enviados"), Idioma.T("Bytes totais") };
+            try
+            {
+                if (d.FileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+                {
+                    StringBuilder html = new StringBuilder("<!doctype html><meta charset=\"utf-8\"><title>" + Idioma.T("Relatório de tráfego do Netscope") + "</title><h1>" +
+                        Idioma.T("Relatório de tráfego do Netscope") + "</h1><p>" + Idioma.T("Histórico local. A contagem ocorre apenas enquanto o Netscope está aberto.") + "</p><table border=\"1\" cellpadding=\"4\"><thead><tr>");
+                    foreach (string t in cab) html.Append("<th>").Append(System.Security.SecurityElement.Escape(t)).Append("</th>");
+                    html.Append("</tr></thead><tbody>");
+                    foreach (string[] l in linhas)
+                    {
+                        html.Append("<tr>");
+                        foreach (string campo in l) html.Append("<td>").Append(System.Security.SecurityElement.Escape(campo)).Append("</td>");
+                        html.Append("</tr>");
+                    }
+                    html.Append("</tbody></table>");
+                    File.WriteAllText(d.FileName, html.ToString(), new UTF8Encoding(true));
+                }
+                else
+                {
+                    List<string> csv = new List<string>();
+                    csv.Add(string.Join(";", cab));
+                    foreach (string[] l in linhas) csv.Add(string.Join(";", l));
+                    File.WriteAllLines(d.FileName, csv, new UTF8Encoding(true));
+                }
+            }
+            catch (IOException e) { MessageBox.Show(this, e.Message, "Netscope"); }
+            catch (UnauthorizedAccessException e) { MessageBox.Show(this, e.Message, "Netscope"); }
+        }
+    }
+
+    public void ExportarDiagnostico()
+    {
+        Conexao c = Conexao;
+        List<Queda> quedas = new List<Queda>(Qualidade.Quedas);
+        MessageBox.Show(this, Idioma.T("O diagnóstico faz alguns testes de rede e leva alguns segundos. Clique em OK e aguarde."), "Netscope");
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            string relatorio = Diagnostico.Montar(c, quedas);
+            NaTela(delegate
+            {
+                using (SaveFileDialog d = new SaveFileDialog())
+                {
+                    d.Filter = Idioma.T("Relatório de texto (*.txt)|*.txt|Relatório HTML (*.html)|*.html"); d.FileName = "netscope-diagnostics.txt";
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    string corpo = d.FileName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ? Diagnostico.EmHtml(relatorio) : relatorio;
+                    try { File.WriteAllText(d.FileName, corpo, new UTF8Encoding(true)); }
+                    catch (IOException e) { MessageBox.Show(this, e.Message, "Netscope"); }
+                    catch (UnauthorizedAccessException e) { MessageBox.Show(this, e.Message, "Netscope"); }
+                }
+            });
+        });
+    }
+
+    // ---------- ajustes ----------
     public void TrocarUnidade()
     {
         EmBytes = !EmBytes;
-        List<string> itens = new List<string>(Arquivos.Ler("opcoes.txt"));
-        if (itens.Count == 0) itens.Add(EmBytes ? "bytes" : "bits");
-        else itens[0] = EmBytes ? "bytes" : "bits";
-        Arquivos.Gravar("opcoes.txt", itens);
+        Config.Definir("unidade", EmBytes ? "bytes" : "bits");
+    }
+
+    public void TrocarIdioma()
+    {
+        Idioma.Definir(Idioma.Ingles ? "pt-BR" : "en");
+        ConstruirMenu();
+        tela.Invalidate();
+    }
+
+    public void TrocarAvisoQueda() { Config.Definir("aviso_queda", !Config.Bool("aviso_queda", true)); }
+
+    public void TrocarAvisoDispositivo()
+    {
+        string a = Config.Obter("aviso_dispositivo", "");
+        Config.Definir("aviso_dispositivo", a == "" ? "sim" : (a == "sim" ? "nao" : ""));
+    }
+
+    public void AlternarOverlay()
+    {
+        if (overlay.Visible) overlay.Hide();
+        else { overlay.Show(); overlay.Atualizar("↓ " + Formato.Velocidade(Down, EmBytes) + "  ↑ " + Formato.Velocidade(Up, EmBytes), "ping " + Formato.Ms(Qualidade.Internet.Atual)); }
+        Config.Definir("overlay", overlay.Visible);
+        ConstruirMenu();
+        tela.Invalidate();
+    }
+
+    public void MudarOpacidade(int delta)
+    {
+        int v = Math.Max(30, Math.Min(100, Config.Inteiro("overlay_opacidade", 85, 30, 100) + delta));
+        Config.Definir("overlay_opacidade", v.ToString());
+        overlay.MudarOpacidade(v);
+        tela.Invalidate();
+    }
+
+    // Início automático com o Windows (somente para o usuário atual).
+    const string ChaveInicio = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    bool LerInicio()
+    {
+        try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(ChaveInicio)) return k != null && k.GetValue("Netscope") != null; }
+        catch (System.Security.SecurityException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    public bool IniciaComSistema() { return iniciaComSistema; }
+
+    public void TrocarInicio()
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(ChaveInicio))
+            {
+                if (iniciaComSistema) k.DeleteValue("Netscope", false);
+                else k.SetValue("Netscope", "\"" + Application.ExecutablePath + "\" --minimizado");
+            }
+        }
+        catch (System.Security.SecurityException) { }
+        catch (UnauthorizedAccessException) { }
+        iniciaComSistema = LerInicio();
+        tela.Invalidate();
     }
 
     public void ReabrirAdmin()
@@ -447,9 +779,12 @@ class Principal : Form
     {
         relogio.Stop();
         Teste.Cancelar();
+        Rota.Cancelar();
         Historico.Salvar();
         Qualidade.Salvar();
+        overlay.Close();
         bandeja.Visible = false; bandeja.Dispose();
+        if (iconeAtual != IntPtr.Zero) { Nativo.DestroyIcon(iconeAtual); iconeAtual = IntPtr.Zero; }
         base.OnFormClosed(e);
     }
 }

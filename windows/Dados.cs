@@ -3,11 +3,12 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Net;
-using System.Diagnostics;
 
 static class Arquivos
 {
+    static readonly object trava = new object();
+    public static string UltimaFalha = "";
+
     public static string Pasta
     {
         get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Netscope"); }
@@ -20,25 +21,78 @@ static class Arquivos
         catch (UnauthorizedAccessException) { return new string[0]; }
     }
 
+    // Grava em um arquivo temporário e troca, para não deixar o arquivo pela metade.
     public static void Gravar(string nome, IEnumerable<string> linhas)
     {
-        try
+        lock (trava)
         {
-            Directory.CreateDirectory(Pasta);
-            string destino = Path.Combine(Pasta, nome);
-            string temporario = destino + ".tmp";
-            File.WriteAllLines(temporario, linhas, new UTF8Encoding(false));
-            if (File.Exists(destino))
+            try
             {
-                string backup = destino + ".bak";
-                try { File.Replace(temporario, destino, backup, true); }
-                finally { if (File.Exists(backup)) File.Delete(backup); }
+                Directory.CreateDirectory(Pasta);
+                string destino = Path.Combine(Pasta, nome), temporario = destino + ".tmp";
+                File.WriteAllLines(temporario, linhas, new UTF8Encoding(false));
+                if (File.Exists(destino)) File.Replace(temporario, destino, null);
+                else File.Move(temporario, destino);
+                UltimaFalha = "";
             }
-            else File.Move(temporario, destino);
+            catch (IOException e) { UltimaFalha = nome + ": " + e.Message; }
+            catch (UnauthorizedAccessException e) { UltimaFalha = nome + ": " + e.Message; }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
+}
+
+// Configuração em %APPDATA%\Netscope\config.ini (chave=valor).
+static class Config
+{
+    static Dictionary<string, string> valores;
+    static readonly object trava = new object();
+
+    static void Carregar()
+    {
+        valores = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string linha in Arquivos.Ler("config.ini"))
+        {
+            int i = linha.IndexOf('=');
+            if (i > 0) valores[linha.Substring(0, i)] = linha.Substring(i + 1);
+        }
+    }
+
+    public static string Obter(string chave, string padrao)
+    {
+        lock (trava)
+        {
+            if (valores == null) Carregar();
+            string v;
+            return valores.TryGetValue(chave, out v) ? v : padrao;
+        }
+    }
+
+    public static bool Bool(string chave, bool padrao)
+    {
+        string v = Obter(chave, padrao ? "1" : "0");
+        return v == "1";
+    }
+
+    public static int Inteiro(string chave, int padrao, int minimo, int maximo)
+    {
+        int n;
+        if (!int.TryParse(Obter(chave, ""), NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) n = padrao;
+        return Math.Max(minimo, Math.Min(maximo, n));
+    }
+
+    public static void Definir(string chave, string valor)
+    {
+        lock (trava)
+        {
+            if (valores == null) Carregar();
+            valores[chave] = valor.Replace("\r", " ").Replace("\n", " ");
+            List<string> linhas = new List<string>();
+            foreach (KeyValuePair<string, string> par in valores) linhas.Add(par.Key + "=" + par.Value);
+            Arquivos.Gravar("config.ini", linhas);
+        }
+    }
+
+    public static void Definir(string chave, bool valor) { Definir(chave, valor ? "1" : "0"); }
 }
 
 // Consumo por dia: soma só o que passa enquanto o Netscope está aberto.
@@ -52,7 +106,7 @@ class Historico
         {
             string[] v = linha.Split(';');
             long d, u;
-            if (v.Length == 3 && long.TryParse(v[1], out d) && long.TryParse(v[2], out u)) Dias[v[0]] = new long[] { d, u };
+            if (v.Length == 3 && v[0].Length == 10 && long.TryParse(v[1], out d) && long.TryParse(v[2], out u)) Dias[v[0]] = new long[] { d, u };
         }
     }
 
@@ -66,10 +120,7 @@ class Historico
     }
 
     // prefixo: "2026-12-01" para um dia, "2026-12" para um mês.
-    public long[] Total(string prefixo)
-    {
-        return Total(Dias, prefixo);
-    }
+    public long[] Total(string prefixo) { return Total(Dias, prefixo); }
 
     public static long[] Total(IEnumerable<KeyValuePair<string, long[]>> dias, string prefixo)
     {
@@ -77,6 +128,20 @@ class Historico
         foreach (KeyValuePair<string, long[]> d in dias)
             if (d.Key.StartsWith(prefixo, StringComparison.Ordinal)) { s[0] += d.Value[0]; s[1] += d.Value[1]; }
         return s;
+    }
+
+    // Últimos n dias (do mais antigo ao de hoje), com zero nos dias sem dados.
+    public List<long[]> Ultimos(int n, List<string> datas)
+    {
+        List<long[]> r = new List<long[]>();
+        for (int i = n - 1; i >= 0; i--)
+        {
+            string dia = DateTime.Now.Date.AddDays(-i).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            long[] t;
+            r.Add(Dias.TryGetValue(dia, out t) ? new long[] { t[0], t[1] } : new long[2]);
+            if (datas != null) datas.Add(dia);
+        }
+        return r;
     }
 
     public void Salvar()
@@ -107,88 +172,40 @@ static class Formato
     }
 
     public static string Ms(double v) { return v < 0 ? "--" : v.ToString("0") + " ms"; }
-}
 
-// Native DNS-over-HTTPS comparison. Measurements use three samples and report
-// the median; no machine DNS settings are changed.
-class ResultadoDns
-{
-    public string Provedor, Endereco;
-    public double Mediana = -1;
-    public int Amostras;
-    public string Erro = "";
-}
-
-static class AnalisadorDns
-{
-    public static double Mediana(IList<double> amostras)
+    public static string Duracao(TimeSpan t)
     {
-        if (amostras == null || amostras.Count == 0) return -1;
-        List<double> ordenados = new List<double>(amostras); ordenados.Sort();
-        int n = ordenados.Count;
-        return n % 2 == 1 ? ordenados[n / 2] : (ordenados[n / 2 - 1] + ordenados[n / 2]) / 2.0;
-    }
-    public static List<ResultadoDns> Medir(string nome)
-    {
-        List<ResultadoDns> saida = new List<ResultadoDns>();
-        saida.Add(MedirUm("Sistema", null, nome));
-        saida.Add(MedirUm("Cloudflare", "https://cloudflare-dns.com/dns-query", nome));
-        saida.Add(MedirUm("Google", "https://dns.google/resolve", nome));
-        return saida;
-    }
-
-    static ResultadoDns MedirUm(string provedor, string endpoint, string nome)
-    {
-        ResultadoDns r = new ResultadoDns(); r.Provedor = provedor;
-        List<double> tempos = new List<double>();
-        for (int i = 0; i < 3; i++)
-        {
-            Stopwatch sw = Stopwatch.StartNew();
-            try
-            {
-                if (endpoint == null)
-                {
-                    IAsyncResult consulta = Dns.BeginGetHostAddresses(nome, null, null);
-                    if (!consulta.AsyncWaitHandle.WaitOne(2500)) throw new WebException("DNS timeout");
-                    IPAddress[] enderecos = Dns.EndGetHostAddresses(consulta);
-                    if (enderecos.Length == 0) throw new WebException("No DNS answer");
-                    r.Endereco = enderecos[0].ToString();
-                }
-                else
-                {
-                    string url = endpoint + (endpoint.Contains("?") ? "&" : "?") + "name=" + Uri.EscapeDataString(nome) + "&type=A";
-                    HttpWebRequest q = (HttpWebRequest)WebRequest.Create(url);
-                    q.Accept = "application/dns-json, application/json";
-                    q.Timeout = 2500; q.ReadWriteTimeout = 2500;
-                    using (HttpWebResponse resp = (HttpWebResponse)q.GetResponse())
-                    using (System.IO.StreamReader leitor = new System.IO.StreamReader(resp.GetResponseStream()))
-                    {
-                        string corpo = leitor.ReadToEnd();
-                        System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(corpo, "\\\"data\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"");
-                        if (!m.Success) throw new WebException("Sem resposta DNS válida");
-                        r.Endereco = m.Groups[1].Value;
-                    }
-                }
-                sw.Stop(); tempos.Add(sw.Elapsed.TotalMilliseconds);
-            }
-            catch (Exception e) { r.Erro = e is WebException && e.Message.Contains("valid") ? e.Message : "Falha de resolução ou timeout"; }
-        }
-        r.Amostras = tempos.Count;
-        r.Mediana = Mediana(tempos);
-        return r;
+        if (t.TotalMinutes < 1) return t.TotalSeconds.ToString("0") + " s";
+        if (t.TotalHours < 1) return (int)t.TotalMinutes + " min " + t.Seconds + " s";
+        return (int)t.TotalHours + " h " + t.Minutes + " min";
     }
 }
 
-class HistoricoDispositivo
+// Valida o que o usuário digita antes de usar como destino de rede.
+static class Entrada
 {
-    public static Dictionary<string, string[]> Ler()
+    // Nome de máquina, IPv4 ou IPv6 simples: letras, dígitos, ponto, hífen e dois-pontos.
+    public static bool HostValido(string s)
     {
-        Dictionary<string, string[]> d = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        foreach (string linha in Arquivos.Ler("dispositivos.csv"))
-        {
-            string[] p = linha.Split(';');
-            if (p.Length >= 4) d[p[0]] = p;
-        }
-        return d;
+        if (string.IsNullOrEmpty(s) || s.Length > 253 || s[0] == '-' || s[0] == '.') return false;
+        foreach (char c in s)
+            if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '.' && c != '-' && c != ':') return false;
+        return true;
+    }
+
+    public static bool PortaValida(string s, out int porta)
+    {
+        return int.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out porta) && porta >= 1 && porta <= 65535;
+    }
+
+    // Aceita "host:porta" ou "host porta". IPv6 puro não é aceito aqui.
+    public static bool HostEPorta(string texto, out string host, out int porta)
+    {
+        host = ""; porta = 0;
+        texto = texto.Trim();
+        int i = texto.LastIndexOfAny(new char[] { ':', ' ' });
+        if (i <= 0 || i >= texto.Length - 1) return false;
+        host = texto.Substring(0, i).Trim();
+        return host.IndexOf(':') < 0 && HostValido(host) && PortaValida(texto.Substring(i + 1).Trim(), out porta);
     }
 }

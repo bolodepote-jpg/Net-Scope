@@ -8,70 +8,132 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 
-// Dados da interface que está levando o tráfego para a internet.
+// Dados do adaptador que leva o tráfego para a internet (ou do que o usuário escolheu).
 class Conexao
 {
     public string Id = "", Nome = "Sem conexão", Tipo = "--", IpLocal = "--", Roteador = "", Dns = "--", Wifi = "";
+    public string Mac = "--", Fabricante = "", Descricao = "";
     public IPAddress Ip, Mascara;
-    public int Indice = -1;
+    public int Indice = -1, Mtu;
     public long Velocidade;
+    public bool Dhcp;
     public NetworkInterface Placa;
 
-    public static Conexao Atual()
+    static bool Usavel(NetworkInterface n)
+    {
+        return n.OperationalStatus == OperationalStatus.Up && n.Supports(NetworkInterfaceComponent.IPv4) &&
+            n.NetworkInterfaceType != NetworkInterfaceType.Loopback && n.NetworkInterfaceType != NetworkInterfaceType.Tunnel;
+    }
+
+    public static string TipoDe(NetworkInterface n)
+    {
+        if (n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) return "Wi-Fi";
+        if (n.NetworkInterfaceType == NetworkInterfaceType.Ethernet) return "Cabo (Ethernet)";
+        return "Outra (VPN, celular etc.)";
+    }
+
+    public static string Formatar(byte[] b)
+    {
+        return b.Length == 6 ? BitConverter.ToString(b).Replace('-', ':') : "--";
+    }
+
+    // preferido: "auto" ou o Id do adaptador. Se o escolhido sumiu, usa o automático.
+    public static Conexao Atual(string preferido)
     {
         Conexao c = new Conexao();
         try
         {
-            uint melhor;
-            // 1.1.1.1 tem os quatro bytes iguais, então a ordem não importa.
-            if (Nativo.GetBestInterface(0x01010101, out melhor) != 0) return c;
-            foreach (NetworkInterface n in NetworkInterface.GetAllNetworkInterfaces())
-            {
-                if (n.OperationalStatus != OperationalStatus.Up || !n.Supports(NetworkInterfaceComponent.IPv4)) continue;
-                IPInterfaceProperties p = n.GetIPProperties();
-                IPv4InterfaceProperties v4 = p.GetIPv4Properties();
-                if (v4 == null || v4.Index != (int)melhor) continue;
-                c.Placa = n; c.Id = n.Id; c.Nome = n.Name; c.Indice = v4.Index; c.Velocidade = n.Speed;
-                if (n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) c.Tipo = "Wi-Fi";
-                else if (n.NetworkInterfaceType == NetworkInterfaceType.Ethernet) c.Tipo = "Cabo (Ethernet)";
-                else c.Tipo = "Outra (VPN, celular etc.)";
-                foreach (UnicastIPAddressInformation u in p.UnicastAddresses)
-                    if (u.Address.AddressFamily == AddressFamily.InterNetwork)
-                    {
-                        c.Ip = u.Address; c.Mascara = u.IPv4Mask; c.IpLocal = u.Address.ToString(); break;
-                    }
-                foreach (GatewayIPAddressInformation g in p.GatewayAddresses)
-                    if (g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))
-                    {
-                        c.Roteador = g.Address.ToString(); break;
-                    }
-                List<string> dns = new List<string>();
-                foreach (IPAddress d in p.DnsAddresses)
-                    if (d.AddressFamily == AddressFamily.InterNetwork && dns.Count < 2) dns.Add(d.ToString());
-                if (dns.Count > 0) c.Dns = string.Join(", ", dns.ToArray());
-                break;
-            }
+            bool automatico = preferido == "auto" || preferido == "";
+            uint melhor = 0;
+            bool temMelhor = Nativo.GetBestInterface(0x01010101, out melhor) == 0; // 1.1.1.1: os 4 bytes são iguais
+            NetworkInterface[] todas = NetworkInterface.GetAllNetworkInterfaces();
+            NetworkInterface escolhida = null;
+            if (!automatico)
+                foreach (NetworkInterface n in todas)
+                    if (n.Id == preferido && Usavel(n)) { escolhida = n; break; }
+            if (escolhida == null)
+                foreach (NetworkInterface n in todas)
+                {
+                    if (!Usavel(n)) continue;
+                    IPv4InterfaceProperties v = n.GetIPProperties().GetIPv4Properties();
+                    if (v != null && temMelhor && v.Index == (int)melhor) { escolhida = n; break; }
+                }
+            if (escolhida == null) return c;
+
+            NetworkInterface placa = escolhida;
+            IPInterfaceProperties p = placa.GetIPProperties();
+            IPv4InterfaceProperties v4 = p.GetIPv4Properties();
+            if (v4 == null) return c;
+            c.Placa = placa; c.Id = placa.Id; c.Nome = placa.Name; c.Descricao = placa.Description;
+            c.Indice = v4.Index; c.Velocidade = placa.Speed; c.Tipo = TipoDe(placa);
+            c.Mtu = v4.Mtu; c.Dhcp = v4.IsDhcpEnabled;
+            c.Mac = Formatar(placa.GetPhysicalAddress().GetAddressBytes());
+            c.Fabricante = Oui.Nome(c.Mac);
+            foreach (UnicastIPAddressInformation u in p.UnicastAddresses)
+                if (u.Address.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    c.Ip = u.Address; c.Mascara = u.IPv4Mask; c.IpLocal = u.Address.ToString(); break;
+                }
+            foreach (GatewayIPAddressInformation g in p.GatewayAddresses)
+                if (g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any))
+                {
+                    c.Roteador = g.Address.ToString(); break;
+                }
+            List<string> dns = new List<string>();
+            foreach (IPAddress d in p.DnsAddresses)
+                if (d.AddressFamily == AddressFamily.InterNetwork && dns.Count < 2) dns.Add(d.ToString());
+            if (dns.Count > 0) c.Dns = string.Join(", ", dns.ToArray());
         }
         catch (NetworkInformationException) { }
         return c;
     }
 
-    // Nome da rede Wi-Fi. Pode falhar sem a permissão de localização do Windows.
+    // Nome da rede Wi-Fi. Pode vir vazio sem a permissão de localização do Windows.
     public static string NomeWifi()
     {
+        WifiInfo w = WifiLeitor.Interface();
+        return w == null ? "" : w.Ssid;
+    }
+}
+
+// Linha da lista de adaptadores.
+class InfoAdaptador
+{
+    public string Id = "", Nome = "", Descricao = "", Tipo = "", Mac = "--", Fabricante = "", Ip = "--", Mascara = "--", Gateway = "--", Dns = "--";
+    public long Velocidade;
+    public bool Dhcp;
+    public int Mtu;
+
+    public static List<InfoAdaptador> Listar()
+    {
+        List<InfoAdaptador> l = new List<InfoAdaptador>();
         try
         {
-            ProcessStartInfo i = new ProcessStartInfo("netsh", "wlan show interfaces");
-            i.UseShellExecute = false; i.CreateNoWindow = true; i.RedirectStandardOutput = true;
-            using (Process p = Process.Start(i))
+            foreach (NetworkInterface n in NetworkInterface.GetAllNetworkInterfaces())
             {
-                string s = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(3000);
-                Match m = Regex.Match(s, @"^\s*SSID\s*:\s*(.+?)\s*$", RegexOptions.Multiline);
-                return m.Success ? m.Groups[1].Value : "";
+                if (n.OperationalStatus != OperationalStatus.Up || n.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                    n.NetworkInterfaceType == NetworkInterfaceType.Tunnel || !n.Supports(NetworkInterfaceComponent.IPv4)) continue;
+                IPInterfaceProperties p = n.GetIPProperties();
+                IPv4InterfaceProperties v4 = p.GetIPv4Properties();
+                if (v4 == null) continue;
+                InfoAdaptador a = new InfoAdaptador();
+                a.Id = n.Id; a.Nome = n.Name; a.Descricao = n.Description; a.Tipo = Conexao.TipoDe(n);
+                a.Velocidade = n.Speed; a.Dhcp = v4.IsDhcpEnabled; a.Mtu = v4.Mtu;
+                a.Mac = Conexao.Formatar(n.GetPhysicalAddress().GetAddressBytes());
+                a.Fabricante = Oui.Nome(a.Mac);
+                foreach (UnicastIPAddressInformation u in p.UnicastAddresses)
+                    if (u.Address.AddressFamily == AddressFamily.InterNetwork) { a.Ip = u.Address.ToString(); a.Mascara = u.IPv4Mask == null ? "--" : u.IPv4Mask.ToString(); break; }
+                foreach (GatewayIPAddressInformation g in p.GatewayAddresses)
+                    if (g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any)) { a.Gateway = g.Address.ToString(); break; }
+                List<string> dns = new List<string>();
+                foreach (IPAddress d in p.DnsAddresses)
+                    if (d.AddressFamily == AddressFamily.InterNetwork && dns.Count < 2) dns.Add(d.ToString());
+                if (dns.Count > 0) a.Dns = string.Join(", ", dns.ToArray());
+                l.Add(a);
             }
         }
-        catch (Exception) { return ""; }
+        catch (NetworkInformationException) { }
+        return l;
     }
 }
 
@@ -102,7 +164,7 @@ class Provedor
         catch (IOException) { return null; }
     }
 
-    static string Campo(string json, string nome)
+    public static string Campo(string json, string nome)
     {
         Match m = Regex.Match(json, "\"" + nome + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
         if (!m.Success) return "";

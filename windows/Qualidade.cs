@@ -67,6 +67,7 @@ class Qualidade
 {
     public readonly Serie Internet = new Serie(), Local = new Serie();
     public readonly List<Queda> Quedas = new List<Queda>();
+    public Action<string, string> Avisar; // título e mensagem
     int falhas;
     DateTime primeiraFalha;
     Queda aberta;
@@ -83,10 +84,14 @@ class Qualidade
             long i, f;
             if (v.Length == 3 && long.TryParse(v[0], out i) && long.TryParse(v[1], out f))
             {
-                Queda q = new Queda();
-                q.Inicio = new DateTime(i); q.Origem = v[2];
-                if (f > 0) q.Fim = new DateTime(f);
-                Quedas.Add(q);
+                try
+                {
+                    Queda q = new Queda();
+                    q.Inicio = new DateTime(i); q.Origem = v[2];
+                    if (f > 0) q.Fim = new DateTime(f);
+                    Quedas.Add(q);
+                }
+                catch (ArgumentOutOfRangeException) { }
             }
         }
     }
@@ -98,19 +103,20 @@ class Qualidade
         Arquivos.Gravar("quedas.csv", l);
     }
 
-    static double Pingar(string destino)
+    public static double Pingar(string destino, int limite)
     {
         if (string.IsNullOrEmpty(destino)) return -1;
         try
         {
             using (Ping p = new Ping())
             {
-                PingReply r = p.Send(destino, 1000);
-                return r.Status == IPStatus.Success ? r.RoundtripTime : -1;
+                PingReply r = p.Send(destino, limite);
+                return r.Status == IPStatus.Success ? Math.Max(1, r.RoundtripTime) : -1;
             }
         }
         catch (PingException) { return -1; }
         catch (InvalidOperationException) { return -1; }
+        catch (ArgumentException) { return -1; }
     }
 
     // naTela executa o resultado na thread da interface.
@@ -122,13 +128,14 @@ class Qualidade
         {
             double local = -1;
             ManualResetEvent pronto = new ManualResetEvent(false);
-            Thread t = new Thread(delegate() { local = Pingar(roteador); pronto.Set(); });
+            Thread t = new Thread(delegate() { local = Pingar(roteador, 1000); pronto.Set(); });
             t.IsBackground = true; t.Start();
-            double net = Pingar("1.1.1.1");
+            double net = Pingar("1.1.1.1", 1000);
             // Segundo destino apenas para confirmar se a internet caiu mesmo.
-            bool online = net >= 0 || Pingar("8.8.8.8") >= 0;
+            bool online = net >= 0 || Pingar("8.8.8.8", 1000) >= 0;
             pronto.WaitOne(2000);
-            naTela(delegate { Registrar(roteador, net, local, online); ocupado = false; });
+            double doRoteador = local;
+            naTela(delegate { Registrar(roteador, net, doRoteador, online); ocupado = false; });
         });
     }
 
@@ -146,7 +153,13 @@ class Qualidade
         {
             internetJaVista = true;
             falhas = 0;
-            if (aberta != null) { aberta.Fim = agora; aberta = null; Salvar(); }
+            if (aberta != null)
+            {
+                aberta.Fim = agora;
+                string tempo = Formato.Duracao(agora - aberta.Inicio);
+                aberta = null; Salvar();
+                if (Avisar != null) Avisar(Idioma.T("A internet voltou"), Idioma.T("Ficou fora por cerca de ") + tempo + ".");
+            }
             return;
         }
         if (falhas == 0) primeiraFalha = agora;
@@ -162,6 +175,7 @@ class Qualidade
             Quedas.Add(aberta);
             if (Quedas.Count > 100) Quedas.RemoveAt(0);
             Salvar();
+            if (Avisar != null) Avisar(Idioma.T("A internet caiu"), Idioma.T("Provável origem: ") + Idioma.T(aberta.Origem));
         }
     }
 }

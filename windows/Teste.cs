@@ -12,7 +12,7 @@ class TesteVelocidade
     public volatile string Fase = "";
     public volatile bool Rodando;
     public double Down = -1, Up = -1, Latencia = -1;
-    public string Erro = "";
+    public string Erro = "", Detalhe = "";
     long contados;
     volatile bool parar;
     string ultimoErro = "";
@@ -22,14 +22,14 @@ class TesteVelocidade
     public void Iniciar(Action fim)
     {
         if (Rodando) return;
-        Rodando = true; parar = false; Down = Up = Latencia = -1; Erro = "";
+        Rodando = true; parar = false; Down = Up = Latencia = -1; Erro = ""; Detalhe = "";
         Thread t = new Thread(delegate()
         {
             Fase = "Medindo latência..."; Latencia = MedirLatencia();
             if (!parar) { Fase = "Testando download..."; Down = Medir(false); }
             if (!parar) { Fase = "Testando upload..."; Up = Medir(true); }
             Fase = "";
-            if (!parar && (Down < 0 || Up < 0)) Erro = "O teste não foi concluído. Verifique sua conexão e tente novamente.";
+            if (!parar && (Down < 0 || Up < 0)) { Erro = "O teste não foi concluído."; Detalhe = ultimoErro; }
             Rodando = false;
             fim();
         });
@@ -51,13 +51,12 @@ class TesteVelocidade
             try
             {
                 Stopwatch s = Stopwatch.StartNew();
-                HttpWebRequest pedido = Pedido("https://speed.cloudflare.com/__down?bytes=0");
-                pedido.Timeout = 3000; pedido.ReadWriteTimeout = 3000;
-                using (WebResponse r = pedido.GetResponse()) { }
+                using (WebResponse r = Pedido("https://speed.cloudflare.com/__down?bytes=0").GetResponse()) { }
                 double ms = s.Elapsed.TotalMilliseconds;
                 if (melhor < 0 || ms < melhor) melhor = ms;
             }
             catch (WebException e) { ultimoErro = e.Message; }
+            catch (IOException e) { ultimoErro = e.Message; }
         }
         return melhor;
     }
