@@ -16,11 +16,9 @@ compilar() {
   cp Info.plist montagem/Netscope.app/Contents/Info.plist || return 1
   mkdir -p montagem/Netscope.app/Contents/Resources || return 1
   cp Netscope.icns montagem/Netscope.app/Contents/Resources/ || return 1
-  echo "Compilando versão universal (Intel + Apple Silicon), aguarde..."
-  xcrun swiftc -O -target x86_64-apple-macos13.0 main.swift -o montagem/bin-x86_64 || return 1
-  xcrun swiftc -O -target arm64-apple-macos13.0 main.swift -o montagem/bin-arm64 || return 1
-  xcrun lipo -create montagem/bin-x86_64 montagem/bin-arm64 -output montagem/Netscope.app/Contents/MacOS/Netscope || return 1
-  xcrun lipo montagem/Netscope.app/Contents/MacOS/Netscope -verify_arch x86_64 arm64 || return 1
+  cp ../data/oui.txt montagem/Netscope.app/Contents/Resources/ || return 1
+  echo "Compilando, aguarde..."
+  xcrun swiftc -O -target x86_64-apple-macos13.0 main.swift -o montagem/Netscope.app/Contents/MacOS/Netscope || return 1
   codesign --force --sign - montagem/Netscope.app || return 1
   # So instala se tudo deu certo. Sem permissao em /Applications, usa a pasta do usuario.
   DESTINO="/Applications"
@@ -29,7 +27,6 @@ compilar() {
   pkill -x Netscope; sleep 1
   rm -rf "$DESTINO/Netscope.app" || return 1
   mv montagem/Netscope.app "$DESTINO/" || return 1
-  rm -f montagem/bin-x86_64 montagem/bin-arm64
   rmdir montagem
   echo "$DESTINO" > destino.txt
 }

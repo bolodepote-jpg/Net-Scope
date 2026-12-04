@@ -3,5 +3,7 @@ Netscope para Windows 10/11
 1. Abra o Netscope.exe. O programa nao e assinado: o SmartScreen pode avisar.
 2. Para ver o consumo por programa, use o botao "Reabrir como administrador".
 3. Minimizar envia para perto do relogio e continua medindo. Fechar encerra.
+4. "Otimizar rede" e alguns botoes (renovar IP, reparar) exigem administrador.
+   Para ver o nome do Wi-Fi o Windows pode exigir a permissao de Localizacao.
 
 Dados salvos em %APPDATA%\Netscope

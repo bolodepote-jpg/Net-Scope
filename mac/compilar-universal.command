@@ -14,6 +14,7 @@ compilar() {
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" || return 1
   cp Info.plist "$APP/Contents/Info.plist" || return 1
   cp Netscope.icns "$APP/Contents/Resources/" || return 1
+  cp ../data/oui.txt "$APP/Contents/Resources/" || return 1
   for ARQ in x86_64 arm64; do
     echo "Compilando para $ARQ (pode demorar)..."
     xcrun swiftc -O -target "$ARQ-apple-macos13.0" main.swift -o "universal/bin-$ARQ" || return 1

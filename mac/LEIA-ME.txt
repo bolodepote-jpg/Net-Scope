@@ -5,5 +5,7 @@ Netscope para macOS 13+ (Intel e Apple Silicon)
    Privacidade e Seguranca > Abrir Mesmo Assim (se voce confiar na origem).
 3. No macOS 15 ou mais novo, permita o acesso a Rede Local para listar aparelhos.
 4. Fechar a janela nao encerra: use o menu das setas na barra de menus > Sair.
+5. Wi-Fi: permita a Localizacao para o Netscope mostrar o nome das redes.
+   "Otimizar rede" pede sua senha ao macOS; o Netscope nunca a guarda.
 
 Dados salvos em ~/Library/Application Support/Netscope

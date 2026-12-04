@@ -2,74 +2,55 @@
 
 # Netscope
 
-Monitor de rede nativo para Windows e macOS. Esta é uma prévia da versão 0.2: C# / WinForms no Windows e Swift / AppKit no macOS.
+Monitor de rede para Windows e macOS, na mesma linha do LightOverlay. Versão 1.0, **ainda não compilada nem testada em máquina real** (veja "Estado").
 
 | | Windows 10/11 | macOS 13+ (Intel e Apple Silicon) |
 |---|---|---|
-| Download e upload em tempo real | Sim | Sim |
+| Download e upload em tempo real, velocidade na bandeja / barra de menus | Sim (ícone dinâmico) | Sim |
+| Overlay pequeno (↓ ↑ e ping) | Sim | Sim |
 | Provedor, IP público e dados da conexão | Sim | Sim |
-| Ping, jitter, perda e registro de quedas | Sim | Sim |
-| Uso por programa | TCP; exige administrador para contadores completos | Dados fornecidos pelo nettop |
-| Mapa lógico e descoberta de aparelhos | Sim, até 254 endereços por busca | Sim, até 254 endereços por busca |
-| Histórico de dispositivos e avisos de aparelho novo | Sim; aviso opcional | Sim; aviso opcional |
-| Analisador DNS | Sistema, Cloudflare e Google; mediana de 3 amostras | Sistema, Cloudflare e Google; mediana de 3 amostras |
-| Diagnóstico da rede | Exportação TXT e HTML | Exportação TXT e HTML |
-| Overlay de rede | Janela flutuante com taxas e latência | Janela flutuante com taxas e latência |
-| Histórico de tráfego | Totais por dia e mês; exporta CSV e HTML | Totais por dia e mês; exporta CSV e HTML |
+| Ping, jitter, perda, quedas e aviso de queda | Sim | Sim |
+| Uso por programa | Só TCP, como administrador | Sim, pelo `nettop` |
+| Origem de cada conexão (empresa e local) | Sim | Sim (programas do seu usuário) |
+| Aparelhos na rede + **fabricante (OUI)**, apelidos, inventário e aviso de novo | Sim | Sim |
+| Mapa de rede lógico | Sim | Sim |
+| Roteador: painel web, dados e portas UPnP | Sim | Sim |
+| DNS: Sistema x Cloudflare x Google | Sim | Sim |
+| Ferramentas: traceroute, teste de porta, monitor de sites | Sim | Sim |
+| Qualidade do Wi-Fi, canais e recomendação | Sim (`netsh`) | Sim (CoreWLAN + permissão de localização) |
+| Adaptadores de rede (escolha, fabricante) e **Otimizar rede** | Sim (alguns botões pedem administrador) | Sim (o macOS pede a senha) |
+| Histórico com gráfico de 30 dias, exportar CSV/HTML | Sim | Sim |
 | Teste de velocidade | Sim | Sim |
-| Idiomas | Inglês e português brasileiro | Inglês e português brasileiro |
+| Diagnóstico exportável (sem IP público nem nomes de aparelhos) | Sim | Sim |
+| Inglês / Português, iniciar com o sistema | Sim | Sim |
+
+## Estado
+O ambiente em que o código foi escrito não tem compilador de C# nem de Swift, então ele passou apenas por revisão estática (leitura cruzada, `tests/auditoria.py`). Espere alguns erros de compilação na primeira tentativa: rode o workflow, envie o log e eles são corrigidos. Primeiros testes sugeridos: abrir o app, trocar de página, Procurar aparelhos, Comparar resolvedores, traceroute para 1.1.1.1.
 
 ## Limitações
+- O histórico conta só enquanto o Netscope está aberto e inclui tráfego na rede local.
+- No Windows, o uso por programa não inclui UDP/QUIC (parte de vídeos, jogos e chamadas).
+- Totais por programa contam apenas enquanto a tela **Programas** está aberta.
+- A busca de aparelhos olha no máximo 254 endereços e pode não achar aparelhos em repouso.
+- A região mostrada vem do IP público e é aproximada. Com VPN, aparece o provedor da VPN.
+- O nome do Wi-Fi exige a permissão de localização (Windows e Mac). "Otimizar" não aumenta a velocidade contratada: só limpa caches e ajuda a achar problemas.
+- O fabricante vem da tabela OUI (`data/oui.txt`); celulares com MAC privado/aleatório aparecem como "MAC privado".
 
-- O histórico de tráfego conta só enquanto o Netscope está aberto e inclui tráfego na rede local.
-- No Windows, o uso por programa não inclui UDP/QUIC (parte de vídeos, jogos e chamadas). O Netscope não estima nem atribui esse tráfego a processos. Sem administrador, os contadores por conexão não ficam disponíveis.
-- No macOS, os dados por processo vêm do nettop. A atribuição depende das informações disponíveis no macOS e pode não separar todo o tráfego UDP/QUIC.
-- Totais por programa contam apenas enquanto a tela **Programas** está aberta. Ainda não há histórico persistente por processo.
-- A busca de aparelhos olha no máximo 254 endereços e pode não encontrar aparelhos em repouso, filtrados ou em rede de convidados. O mapa mostra relações lógicas; não representa cabos ou topologia física. Esta versão não consulta fabricante por OUI.
-- O histórico de dispositivos é local. Ele guarda primeira e última observação e pode mostrar aparelhos vistos antes que não responderam à busca atual. Avisos de aparelho novo só são ativados após confirmação do usuário; podem ser desligados pelo menu.
-- O Analisador DNS consulta example.com três vezes pelo resolvedor do sistema, Cloudflare e Google. A tela mostra a mediana, quantidade de respostas e endereço retornado. Cache do sistema, dos resolvedores e da rota pode afetar os tempos; o estado de cache não é identificado de forma consistente. O Netscope não muda a configuração DNS do sistema.
-- O diagnóstico separa ICMP de HTTPS: falha de ping, por si só, não significa que a internet esteja indisponível. O relatório TXT/HTML inclui IP local e configuração da rede, mas omite IP público e nomes de aparelhos.
-- O overlay fica sempre no topo e pode ser movido. A posição inicial é fixa; opacidade, escala, frequência de atualização e atalho de teclado ainda não são configuráveis.
-- Os relatórios CSV/HTML incluem totais por dia e agregados por mês. Ainda não há comparação de intervalos arbitrários nem opção de anonimização.
-- Falhas ao salvar o histórico local ainda não são apresentadas de forma consistente nem registradas em log; valide permissões e persistência no sistema nativo.
+## Roteador
+Não existe um padrão único para administrar roteadores. O Netscope mostra o que o aparelho informa por **UPnP** (estado, tempo de conexão, IP de saída e portas abertas, com opção de remover) e abre o **painel web** no navegador para o resto (Wi-Fi, senha, reinício). Ele não pede nem guarda a senha do roteador. Não é preciso ativar o UPnP só para usar o Netscope.
 
-## Idiomas
-
-O Netscope detecta o idioma do sistema na primeira execução e oferece inglês e português brasileiro. A escolha manual fica salva nas preferências: use o menu do ícone da bandeja no Windows ou o menu da barra de menus no Mac. A auditoria em tests/localization_audit.py verifica as strings fixas da interface e chaves de tradução repetidas. Nomes de processos, interfaces, redes Wi-Fi e dados fornecidos pelo sistema continuam como aparecem no sistema.
-
-## Privacidade e serviços externos
-
-Inventário e históricos ficam no dispositivo; o Netscope não envia nomes de aparelhos ou histórico para serviços externos.
-
-- ipinfo.io (ou ipwho.is): identifica provedor, IP público e região aproximada ao abrir, trocar de rede ou usar **Consultar**. Com VPN, aparece o provedor da VPN.
-- 1.1.1.1 e, em caso de falha, 8.8.8.8: ping a cada 2 segundos para as medições de qualidade.
-- cloudflare-dns.com e dns.google: consultas DNS sobre HTTPS quando você inicia uma comparação no Analisador DNS.
-- example.com: verificação HTTPS ao exportar um diagnóstico.
-- speed.cloudflare.com: somente quando você inicia o teste de velocidade.
-
-O teste de velocidade pode consumir centenas de MB ou mais em conexões rápidas.
+## Serviços externos
+- `ipinfo.io` (ou `ipwho.is`): identifica o provedor ao abrir, ao trocar de rede ou no botão **Consultar**.
+- `1.1.1.1` e, em caso de falha, `8.8.8.8`: ping a cada 2 segundos.
+- `ipwho.is`: origem das conexões, somente se você ativar **Identificar origem** e com a tela **Conexões** aberta. Ele recebe os IPs de destino. Limite gratuito de 1.000 consultas por dia.
+- `cloudflare-dns.com`, `dns.google` e `example.com`: página DNS e diagnóstico, só quando você pede.
+- `speed.cloudflare.com`: somente quando você inicia o teste de velocidade.
 
 ## Compilar
-
-- Windows: windows/compilar.bat
-- Mac (gera e instala o app no seu Mac): bash mac/compilar.command
-- Mac universal: bash mac/compilar-universal.command
-- GitHub Actions: aba **Actions > Gerar versao > Run workflow** (compila os dois apps e cria um rascunho de release).
-
-O workflow também executa verificações de lógica do DNS no Windows e uma auditoria das strings fixas da interface. No Mac, a compilação universal precisa de um Xcode/toolchain compatível. A validação local desta prévia passou no parser Swift e na auditoria de localização; a compilação completa do Windows e do macOS ainda precisa ser confirmada em Windows e macOS nativos.
-
-## Documentação
-
-- FEATURES.md: comportamento compartilhado entre as duas plataformas.
-- AUDITORIA.md: correções, verificações executadas e itens ainda pendentes.
-- ROADMAP-0.2.md: recursos entregues e próximos passos.
+- Windows: `windows/compilar.bat`
+- Mac (instala no seu Mac): `bash mac/compilar.command`
+- Mac universal: `bash mac/compilar-universal.command`
+- Os dois pelo GitHub: aba **Actions > Gerar versao > Run workflow** (cria um rascunho de release).
 
 ## Licença
-
-MIT. Veja [LICENSE](LICENSE).
-
-## Revisão de estabilidade
-
-A revisão de estabilidade que serviu de base corrigiu o argumento de ping no macOS, fez a descoberta respeitar a máscara real, adicionou contadores IPv6 no Windows quando disponíveis, melhorou a gravação de dados e fez o script do macOS gerar um app universal. A prévia 0.2 implementa parte das funcionalidades que antes estavam somente no roadmap.
-
-Consulte AUDITORIA.md para os achados e limites de validação, FEATURES.md para o comportamento compartilhado e ROADMAP-0.2.md para o estado dos recursos e próximos passos.
+MIT. Veja [LICENSE](LICENSE). A tabela de fabricantes `data/oui.txt` deriva dos dados públicos de prefixos MAC do IEEE via Nmap (`nmap-mac-prefixes`); confira os termos em [data/LICENSE-OUI.txt](data/LICENSE-OUI.txt) antes de redistribuir.

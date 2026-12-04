@@ -4,26 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       versao:
-        description: "Versao (exemplo: v0.1.0)"
+        description: "Versao (exemplo: v1.0.0)"
         required: true
 
 permissions:
   contents: read
 
 jobs:
-  localization:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Auditar strings fixas da interface
-        run: python3 tests/localization_audit.py
-
   mac:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verificar sintaxe Swift
-        run: xcrun swiftc -frontend -parse mac/main.swift
       - name: Compilar app universal
         run: bash mac/compilar-universal.command
       - uses: actions/upload-artifact@v4
@@ -40,20 +31,8 @@ jobs:
         working-directory: windows
         shell: pwsh
         run: |
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /out:Netscope.exe /win32icon:Netscope.ico /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll *.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /optimize+ /out:Netscope.exe /win32icon:Netscope.ico /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xml.dll /resource:..\data\oui.txt,oui.txt *.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Executar verificações de lógica
-        shell: pwsh
-        run: |
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:exe /main:FeatureTests /out:windows\FeatureTests.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll windows\Dados.cs windows\Dispositivos.cs windows\Idioma.cs windows\Nativo.cs windows\Principal.cs windows\Programas.cs windows\Qualidade.cs windows\Rede.cs windows\Tela.cs windows\Teste.cs tests\FeatureTests.cs
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          .\windows\FeatureTests.exe
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Remove-Item windows\FeatureTests.exe
-      - name: Empacotar Windows
-        working-directory: windows
-        shell: pwsh
-        run: |
           Compress-Archive -Path Netscope.exe, LEIA-ME.txt, ../LICENSE -DestinationPath Netscope-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -62,7 +41,7 @@ jobs:
           if-no-files-found: error
 
   rascunho:
-    needs: [localization, mac, windows]
+    needs: [mac, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

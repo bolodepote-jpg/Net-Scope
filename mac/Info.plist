@@ -6,10 +6,14 @@
 <key>CFBundleExecutable</key><string>Netscope</string>
 <key>CFBundleIdentifier</key><string>local.netscope</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>O Netscope usa a rede local para listar os aparelhos conectados.</string>
+<key>NSLocalNetworkUsageDescription</key><string>O Netscope usa a rede local para listar os aparelhos conectados e consultar o roteador.</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>NSLocationUsageDescription</key><string>O macOS exige a permissão de localização para o Netscope mostrar o nome (SSID) das redes Wi-Fi. A localização não é guardada nem enviada.</string>
+<key>NSLocationAlwaysUsageDescription</key><string>O macOS exige a permissão de localização para o Netscope mostrar o nome (SSID) das redes Wi-Fi. A localização não é guardada nem enviada.</string>
+<key>NSLocationWhenInUseUsageDescription</key><string>O macOS exige a permissão de localização para o Netscope mostrar o nome (SSID) das redes Wi-Fi. A localização não é guardada nem enviada.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

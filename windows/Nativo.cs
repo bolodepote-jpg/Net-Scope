@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 static class Nativo
 {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr icone);
 
     [DllImport("iphlpapi.dll")] public static extern int GetBestInterface(uint destino, out uint indice);
     [DllImport("iphlpapi.dll")] public static extern int GetIpNetTable(IntPtr tabela, ref int tamanho, bool ordenar);
